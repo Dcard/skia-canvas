@@ -385,7 +385,24 @@ pub fn addFamily(mut cx: FunctionContext) -> JsResult<JsValue> {
 
   for (i, filename) in strings_in(&mut cx, &filenames).iter().enumerate(){
     let path = Path::new(&filename);
-    let typeface = match fs::read(path){
+    let mmap_ok = std::env::var_os("SKIA_CANVAS_MMAP_FONTS").is_some() && {
+      let l = filename.to_ascii_lowercase(); !l.ends_with(".woff") && !l.ends_with(".woff2")
+    };
+    let typeface = if mmap_ok {
+      match skia_safe::Data::from_filename(path) {
+        None => return cx.throw_error(format!("could not map font file \"{}\"", path.display())),
+        Some(data) => FontLibrary::with_shared(|lib| unsafe {
+          // skia-safe 0.88 has no public way to build a Typeface from an SkData without copying it
+          // (0.153 adds FontMgr::new_from_data(Data)). RCHandle is #[repr(transparent)] over
+          // NonNull<Native>, so read the raw pointers without touching their refcounts.
+          let mgr_ptr: *const skia_bindings::SkFontMgr = std::mem::transmute_copy(&lib.mgr);
+          let data_ptr: *mut skia_bindings::SkData = std::mem::transmute_copy(&data);
+          std::mem::forget(data); // makeFromData adopts this reference (sk_sp)
+          let tf = skia_bindings::C_SkFontMgr_makeFromData(mgr_ptr, data_ptr, 0);
+          std::mem::transmute::<*mut skia_bindings::SkTypeface, Option<skia_safe::Typeface>>(tf)
+        })
+      }
+    } else { match fs::read(path){
       Err(why) => {
         return cx.throw_error(format!("{}: \"{}\"", why, path.display()))
       },
@@ -416,7 +433,7 @@ pub fn addFamily(mut cx: FunctionContext) -> JsResult<JsValue> {
           lib.mgr.new_from_data(&bytes, None)
         )
       }
-    };
+    }};
 
     match typeface {
       Some(font) => {

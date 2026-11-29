@@ -1971,6 +1971,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "skia-bindings",
  "skia-safe",
  "spin_sleep",
  "vulkano",
