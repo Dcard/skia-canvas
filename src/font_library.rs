@@ -385,7 +385,13 @@ pub fn addFamily(mut cx: FunctionContext) -> JsResult<JsValue> {
 
   for (i, filename) in strings_in(&mut cx, &filenames).iter().enumerate(){
     let path = Path::new(&filename);
-    let mmap_ok = std::env::var_os("SKIA_CANVAS_MMAP_FONTS").is_some() && {
+    // SKIA_CANVAS_MMAP_FONTS names a directory: only fonts under it are mapped, so files that are
+    // registered and then deleted (e.g. fonts extracted to a temp dir) keep being copied and don't
+    // pin disk space for as long as they stay registered
+    let mmap_ok = std::env::var_os("SKIA_CANVAS_MMAP_FONTS").is_some_and(|dir| {
+      let dir = Path::new(&dir);
+      dir.is_absolute() && path.is_absolute() && path.starts_with(dir)
+    }) && {
       let l = filename.to_ascii_lowercase(); !l.ends_with(".woff") && !l.ends_with(".woff2")
     };
     let typeface = if mmap_ok {
