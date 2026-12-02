@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use neon::prelude::*;
 
 use std::hash::Hash;
-use skia_safe::{font::Edging, FontHinting, FontMgr, Rect, Typeface};
+use skia_safe::{font::Edging, Data, FontHinting, FontMgr, Rect, Typeface};
 use skia_safe::font_style::FontStyle;
 use skia_safe::textlayout::{FontCollection, TypefaceFontProvider, TextStyle};
 use skia_safe::utils::OrderedFontMgr;
@@ -247,8 +247,24 @@ impl FontLibrary{
   }
 
   fn load_font(&self, path:&Path) -> Result<Typeface, String>{
-    let bytes = fs::read(path).map_err(|why| format!("{}: \"{}\"", why, path.display()))?;
     let undecodable = || format!("Could not decode font data in {}", path.display());
+
+    // SKIA_CANVAS_MMAP_FONTS names a directory: sfnt files under it are mapped rather than copied into
+    // memory, so skia pages glyph data in from disk as it's used. Files elsewhere (e.g. fonts extracted
+    // to a temp dir, registered and then deleted) keep being copied so they don't pin disk space.
+    let mappable = std::env::var_os("SKIA_CANVAS_MMAP_FONTS").is_some_and(|dir| {
+      let dir = Path::new(&dir);
+      dir.is_absolute() && path.is_absolute() && path.starts_with(dir)
+    }) && !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("woff") || ext.eq_ignore_ascii_case("woff2"));
+    if mappable {
+      if let Some(data) = Data::from_filename(path){
+        if !matches!(data.as_bytes().get(..4), Some(b"wOFF") | Some(b"wOF2")){
+          return self.mgr.new_from_data(data, None).ok_or_else(undecodable)
+        }
+      }
+    }
+
+    let bytes = fs::read(path).map_err(|why| format!("{}: \"{}\"", why, path.display()))?;
 
     // decode woff/woff2 to sfnt, rejecting malformed files rather than passing them to skia
     let bytes = match bytes.get(..4){
