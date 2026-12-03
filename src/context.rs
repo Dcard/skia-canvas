@@ -906,6 +906,12 @@ impl Context2D{
 
   // casts the shadow by blurring the drawing's vector mask, works with paths, text, and image bounds rects
   pub fn shadow_paint_for_drawing(&self, base_paint:&Paint) -> Option<Paint> {
+    // Dock build: cast shadows with the drop_shadow_only image filter, as 3.0.8 did, unless
+    // SKIA_CANVAS_MASK_SHADOWS is set (https://github.com/Dcard/Dock/issues/48975)
+    static MASK_SHADOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*MASK_SHADOWS.get_or_init(|| std::env::var_os("SKIA_CANVAS_MASK_SHADOWS").is_some()){
+      return self.shadow_paint_for_image(base_paint)
+    }
     let sigma = self.shadow_sigma();
     let opacity = match self.state.filter.opacity(){
       Some(opacity) if self.has_shadow() && almost_zero(sigma.x - sigma.y) => opacity,
