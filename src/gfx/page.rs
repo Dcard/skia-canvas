@@ -328,8 +328,9 @@ impl PageRecorder{
       .and_then(|pict| {
         // rasterize the canvas's contents clamped to its native gamut (in case it's an sRGB context
         // that is being drawn to a display-p3 one)
+        // Dock build: default surface props, as 3.0.8 passed, so text in a drawn canvas rasterizes as it did there
         images::deferred_from_picture(
-          pict, size, None, None, BitDepth::U8, Some(self.color_space.clone()), self.props
+          pict, size, None, None, BitDepth::U8, Some(self.color_space.clone()), None
         )
       })?;
 

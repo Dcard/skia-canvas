@@ -1,0 +1,11 @@
+diff --git a/skia-bindings/skia/include/config/SkUserConfig.h b/skia-bindings/skia/include/config/SkUserConfig.h
+index 1af3e0cb..b98a9488 100644
+--- a/skia-bindings/skia/include/config/SkUserConfig.h
++++ b/skia-bindings/skia/include/config/SkUserConfig.h
+@@ -139,3 +139,6 @@
+ // #define SKRP_CPU_SCALAR
+ 
+ #endif
++
++// Dock build: keep the legacy shader contexts skia-canvas 3.0.8 (m140) drew bitmaps with
++#define SK_ENABLE_LEGACY_SHADERCONTEXT
