@@ -73,6 +73,7 @@ pub struct State{
   font_axes: FontAxes,
   font_features: FontFeatures,
   font_hinting: bool,
+  font_fine_subpixel: bool,
   font_smoothing: bool,
   font_synthesis: bool,
   char_style: TextStyle,
@@ -136,6 +137,7 @@ impl Default for State {
       font_oblique: oblique,
       font_features: FontFeatures::default(),
       font_hinting: false,
+      font_fine_subpixel: false,
       font_smoothing: true,
       font_synthesis: true,
       char_style,
@@ -153,7 +155,7 @@ impl Default for State {
 
 impl State{
   // styling config for use by Typesetter
-  pub fn typography(&self) -> (TextStyle, ParagraphStyle, DecorationStyle, TextRendering, bool) {
+  pub fn typography(&self) -> (TextStyle, ParagraphStyle, DecorationStyle, TextRendering, bool, bool) {
     let mut graf_style = self.graf_style.clone(); // inherit align & ltr/rtl settings
     graf_style.set_fake_missing_font_styles(self.font_synthesis && self.font_axes.allows_synthesis());
 
@@ -211,7 +213,7 @@ impl State{
       graf_style.set_max_lines(Some(1));
     }
 
-    ( char_style, graf_style, self.text_decoration.clone(), self.text_rendering, self.text_wrap )
+    ( char_style, graf_style, self.text_decoration.clone(), self.text_rendering, self.text_wrap, self.font_fine_subpixel )
   }
 
   // font settings that cached measureText responses depend on
@@ -230,7 +232,7 @@ impl State{
       self.graf_style.text_direction() as i32,
       self.text_wrap,
       self.line_height.map(f32::to_bits),
-      (self.font_hinting, self.font_smoothing, self.font_synthesis, self.text_rendering),
+      (self.font_hinting, self.font_fine_subpixel, self.font_smoothing, self.font_synthesis, self.text_rendering),
     ).hash(&mut h);
 
     (h.finish(), text.to_string(), width.map(f32::to_bits))

@@ -868,6 +868,20 @@ pub fn set_fontHinting(mut cx: FunctionContext) -> JsResult<JsUndefined> {
   Ok(cx.undefined())
 }
 
+pub fn get_fontFineSubpixel(mut cx: FunctionContext) -> JsResult<JsBoolean> {
+  let this = cx.argument::<BoxedContext2D>(0)?;
+  let this = this.borrow_mut();
+  Ok(cx.boolean(this.state.font_fine_subpixel))
+}
+
+pub fn set_fontFineSubpixel(mut cx: FunctionContext) -> JsResult<JsUndefined> {
+  let this = cx.argument::<BoxedContext2D>(0)?;
+  let mut this = this.borrow_mut();
+  let flag = bool_arg(&mut cx, 1, "fontFineSubpixel")?;
+  this.state.font_fine_subpixel = flag;
+  Ok(cx.undefined())
+}
+
 pub fn get_fontSmoothing(mut cx: FunctionContext) -> JsResult<JsBoolean> {
   let this = cx.argument::<BoxedContext2D>(0)?;
   let this = this.borrow_mut();
