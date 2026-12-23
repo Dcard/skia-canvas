@@ -29,12 +29,13 @@ pub struct Typesetter{
   text_decoration: DecorationStyle,
   text_rendering: TextRendering,
   text_wrap: bool,
+  fine_subpixel: bool,
   utf16: Utf16Offsets, // for converting skparagraph's byte ranges to js string indices
 }
 
 impl Typesetter{
   pub fn new(state:&State, text: &str, width:Option<f32>) -> Self {
-    let (char_style, mut graf_style, text_decoration, text_rendering, text_wrap) = state.typography();
+    let (char_style, mut graf_style, text_decoration, text_rendering, text_wrap, fine_subpixel) = state.typography();
 
     // if width is undefined, typeset w/ left alignment then shift later based on actual alignment
     let text_align = graf_style.text_align();
@@ -69,7 +70,7 @@ impl Typesetter{
     });
 
     let utf16 = Utf16Offsets::new(&text);
-    Typesetter{text, width, text_align, typefaces, char_style, graf_style, text_decoration, text_rendering, text_wrap, utf16}
+    Typesetter{text, width, text_align, typefaces, char_style, graf_style, text_decoration, text_rendering, text_wrap, fine_subpixel, utf16}
   }
 
   // shape & line-break the text into a Paragraph (shared by `layout`, `metrics`, and `path`)
@@ -125,6 +126,10 @@ impl Typesetter{
       let mut font = info.font().clone();
       font.set_subpixel(font.is_subpixel() && mode != TextRendering::OptimizeSpeed);
       font.set_baseline_snap(mode != TextRendering::GeometricPrecision);
+      // `fontFineSubpixel` places glyph masks on 1/64 px of the pen, where Skia keeps a quarter pixel (Dcard/Dock#60655)
+      if self.fine_subpixel && font.is_subpixel() {
+        unsafe { Dock_SkFont_setFineSubpixel(&mut font as *mut Font as *mut std::ffi::c_void, true) }
+      }
       if mode == TextRendering::OptimizeLegibility && font.hinting() == FontHinting::None {
         let freetype = !cfg!(any(target_os = "macos", target_os = "windows"));
         font.set_hinting(if freetype{ FontHinting::Slight }else{ FontHinting::Normal });
@@ -455,6 +460,9 @@ impl Layout{
     recorder.finish_recording_as_picture(None)
   }
 }
+
+// defined in Skia's SkFont.cpp by containers/dock-skia-glyph-subpixel.patch; a Font is a repr(transparent) SkFont
+unsafe extern "C" { fn Dock_SkFont_setFineSubpixel(font: *mut std::ffi::c_void, fine: bool); }
 
 // a run of contiguous characters sharing the same font from a single line of the paragraph
 pub struct GlyphRun{

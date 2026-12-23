@@ -890,6 +890,8 @@ export interface CanvasRenderingContext2D extends CanvasCompositing, CanvasDrawI
    *  whenever a new `ctx.font` value is assigned. */
   fontInstance: string
   fontHinting: boolean
+  /** Places glyph masks on 1/64 px of the pen where `false` keeps Skia's quarter pixel (Dock build). */
+  fontFineSubpixel: boolean
   fontSmoothing: boolean
   fontSynthesis: boolean
   textWrap: boolean

@@ -1,0 +1,312 @@
+diff --git a/skia-bindings/skia/include/core/SkFont.h b/skia-bindings/skia/include/core/SkFont.h
+index dcb2bf3d..afbd58e5 100644
+--- a/skia-bindings/skia/include/core/SkFont.h
++++ b/skia-bindings/skia/include/core/SkFont.h
+@@ -136,6 +136,11 @@ public:
+      */
+     bool isBaselineSnap() const { return SkToBool(fFlags & kBaselineSnap_PrivFlag); }
+ 
++    /** Dock: true if a glyph mask is placed on 1/64 px of its pen's fraction, not on Skia's
++        quarter pixel (Dcard/Dock#60655). Its strikes are their own.
++     */
++    bool isFineSubpixel() const { return SkToBool(fFlags & kFineSubpixel_PrivFlag); }
++
+     /** Sets whether to always hint glyphs.
+         If forceAutoHinting is set, instructs the font manager to always hint glyphs.
+ 
+@@ -179,6 +184,9 @@ public:
+     */
+     void setBaselineSnap(bool baselineSnap);
+ 
++    /** Dock: places glyph masks on 1/64 px of the pen's fraction where subpixel is set. */
++    void setFineSubpixel(bool fineSubpixel);
++
+     /** Whether edge pixels draw opaque or with partial transparency.
+     */
+     Edging getEdging() const { return (Edging)fEdging; }
+@@ -505,6 +513,7 @@ private:
+         kLinearMetrics_PrivFlag         = 1 << 3,
+         kEmbolden_PrivFlag              = 1 << 4,
+         kBaselineSnap_PrivFlag          = 1 << 5,
++        kFineSubpixel_PrivFlag          = 1 << 6,
+     };
+ 
+     static constexpr unsigned kAllFlags = kForceAutoHinting_PrivFlag
+@@ -512,7 +521,8 @@ private:
+                                         | kSubpixel_PrivFlag
+                                         | kLinearMetrics_PrivFlag
+                                         | kEmbolden_PrivFlag
+-                                        | kBaselineSnap_PrivFlag;
++                                        | kBaselineSnap_PrivFlag
++                                        | kFineSubpixel_PrivFlag;
+ 
+     sk_sp<SkTypeface> fTypeface;
+     SkScalar    fSize;
+diff --git a/skia-bindings/skia/src/core/SkFont.cpp b/skia-bindings/skia/src/core/SkFont.cpp
+index ee572a1c..3efbea7e 100644
+--- a/skia-bindings/skia/src/core/SkFont.cpp
++++ b/skia-bindings/skia/src/core/SkFont.cpp
+@@ -119,6 +119,12 @@ void SkFont::setEmbolden(bool predicate) {
+ void SkFont::setBaselineSnap(bool predicate) {
+     fFlags = set_clear_mask(fFlags, predicate, kBaselineSnap_PrivFlag);
+ }
++void SkFont::setFineSubpixel(bool predicate) {
++    fFlags = set_clear_mask(fFlags, predicate, kFineSubpixel_PrivFlag);
++}
++
++// Dock: rust-skia binds no setter for it; skia-canvas calls this on a Font's native SkFont.
++extern "C" void Dock_SkFont_setFineSubpixel(SkFont* font, bool fine) { font->setFineSubpixel(fine); }
+ void SkFont::setEdging(Edging e) {
+     fEdging = SkToU8(e);
+ }
+diff --git a/skia-bindings/skia/src/core/SkGlyph.cpp b/skia-bindings/skia/src/core/SkGlyph.cpp
+index 0ed78b3a..7a81ecf2 100644
+--- a/skia-bindings/skia/src/core/SkGlyph.cpp
++++ b/skia-bindings/skia/src/core/SkGlyph.cpp
+@@ -693,17 +693,20 @@ bool SkGlyphDigest::FitsInAtlas(const SkGlyph& glyph) {
+ 
+ // -- SkGlyphPositionRoundingSpec ------------------------------------------------------------------
+ SkVector SkGlyphPositionRoundingSpec::HalfAxisSampleFreq(
+-        bool isSubpixel, SkAxisAlignment axisAlignment) {
++        bool isSubpixel, SkAxisAlignment axisAlignment, bool fine) {
++    // Dock: half a step of the grid a fine strike keeps on each axis (Dcard/Dock#60655).
++    const SkScalar x = fine ? 1.f / (1u << (SkPackedGlyphID::kSubPixelPosLen + 1)) : 1.f / 8,
++                   y = fine ? 1.f / (1u << (SkPackedGlyphID::kSubPixelYPosLen + 1)) : 1.f / 8;
+     if (!isSubpixel) {
+         return {SK_ScalarHalf, SK_ScalarHalf};
+     } else {
+         switch (axisAlignment) {
+             case SkAxisAlignment::kX:
+-                return {SkPackedGlyphID::kSubpixelRound, SK_ScalarHalf};
++                return {x, SK_ScalarHalf};
+             case SkAxisAlignment::kY:
+-                return {SK_ScalarHalf, SkPackedGlyphID::kSubpixelRound};
++                return {SK_ScalarHalf, y};
+             case SkAxisAlignment::kNone:
+-                return {SkPackedGlyphID::kSubpixelRound, SkPackedGlyphID::kSubpixelRound};
++                return {x, y};
+         }
+     }
+ 
+@@ -718,15 +721,21 @@ SkIPoint SkGlyphPositionRoundingSpec::IgnorePositionMask(
+ }
+ 
+ SkIPoint SkGlyphPositionRoundingSpec::IgnorePositionFieldMask(bool isSubpixel,
+-                                                              SkAxisAlignment axisAlignment) {
++                                                              SkAxisAlignment axisAlignment,
++                                                              bool fine) {
+     SkIPoint ignoreMask = IgnorePositionMask(isSubpixel, axisAlignment);
+-    SkIPoint answer{ignoreMask.x() & SkPackedGlyphID::kXYFieldMask.x(),
+-                    ignoreMask.y() & SkPackedGlyphID::kXYFieldMask.y()};
++    // Dock: a strike that is not fine keeps the top 2 bits of each field, Skia's quarter pixel.
++    const int keptX = fine ? SkPackedGlyphID::kSubPixelPosMask
++                           : SkPackedGlyphID::kSubPixelPosMask & ~((1 << (SkPackedGlyphID::kSubPixelPosLen - 2)) - 1);
++    const int keptY = fine ? SkPackedGlyphID::kSubPixelYPosMask
++                           : SkPackedGlyphID::kSubPixelYPosMask & ~((1 << (SkPackedGlyphID::kSubPixelYPosLen - 2)) - 1);
++    SkIPoint answer{ignoreMask.x() & (keptX << SkPackedGlyphID::kSubPixelX),
++                    ignoreMask.y() & (keptY << SkPackedGlyphID::kSubPixelY)};
+     return answer;
+ }
+ 
+ SkGlyphPositionRoundingSpec::SkGlyphPositionRoundingSpec(
+-        bool isSubpixel, SkAxisAlignment axisAlignment)
+-    : halfAxisSampleFreq{HalfAxisSampleFreq(isSubpixel, axisAlignment)}
++        bool isSubpixel, SkAxisAlignment axisAlignment, bool fine)
++    : halfAxisSampleFreq{HalfAxisSampleFreq(isSubpixel, axisAlignment, fine)}
+     , ignorePositionMask{IgnorePositionMask(isSubpixel, axisAlignment)}
+-    , ignorePositionFieldMask {IgnorePositionFieldMask(isSubpixel, axisAlignment)} {}
++    , ignorePositionFieldMask {IgnorePositionFieldMask(isSubpixel, axisAlignment, fine)} {}
+diff --git a/skia-bindings/skia/src/core/SkGlyph.h b/skia-bindings/skia/src/core/SkGlyph.h
+index c3f92b7e..deee8581 100644
+--- a/skia-bindings/skia/src/core/SkGlyph.h
++++ b/skia-bindings/skia/src/core/SkGlyph.h
+@@ -48,29 +48,35 @@ struct SkPackedGlyphID {
+     enum {
+         // Lengths
+         kGlyphIDLen     = 16u,
+-        kSubPixelPosLen = 2u,
++        // Dock: x keeps 6 bits, 1/64 px, the finest FreeType's 26.6 outline shift holds, and y 5, so the id and
++        // PackedGPUGlyphID's 5 bits still fit 32 (Dcard/Dock#60655). Skia ships 2 for each. A strike whose font is not
++        // SkFont::isFineSubpixel() keeps the top 2 bits of each field.
++        kSubPixelPosLen  = 6u,
++        kSubPixelYPosLen = 5u,
+ 
+         // Bit positions
+         kSubPixelX = 0u,
+         kGlyphID   = kSubPixelPosLen,
+         kSubPixelY = kGlyphIDLen + kSubPixelPosLen,
+-        kEndData   = kGlyphIDLen + 2 * kSubPixelPosLen,
++        kEndData   = kSubPixelY + kSubPixelYPosLen,
+ 
+         // Masks
+-        kGlyphIDMask     = (1u << kGlyphIDLen) - 1,
+-        kSubPixelPosMask = (1u << kSubPixelPosLen) - 1,
+-        kMaskAll         = (1u << kEndData) - 1,
++        kGlyphIDMask      = (1u << kGlyphIDLen) - 1,
++        kSubPixelPosMask  = (1u << kSubPixelPosLen) - 1,
++        kSubPixelYPosMask = (1u << kSubPixelYPosLen) - 1,
++        kMaskAll          = (1u << kEndData) - 1,
+ 
+         // Location of sub pixel info in a fixed pointer number.
+         kFixedPointBinaryPointPos = 16u,
+         kFixedPointSubPixelPosBits = kFixedPointBinaryPointPos - kSubPixelPosLen,
++        kFixedPointSubPixelYPosBits = kFixedPointBinaryPointPos - kSubPixelYPosLen,
+     };
+ 
+     inline static const constexpr SkScalar kSubpixelRound =
+             1.f / (1u << (SkPackedGlyphID::kSubPixelPosLen + 1));
+ 
+     inline static const constexpr SkIPoint kXYFieldMask{kSubPixelPosMask << kSubPixelX,
+-                                                        kSubPixelPosMask << kSubPixelY};
++                                                        kSubPixelYPosMask << kSubPixelY};
+ 
+     struct Hash {
+          uint32_t operator() (SkPackedGlyphID packedID) const {
+@@ -140,7 +146,7 @@ struct SkPackedGlyphID {
+ private:
+     static constexpr uint32_t PackIDSubXSubY(SkGlyphID glyphID, uint32_t x, uint32_t y) {
+         SkASSERT(x < (1u << kSubPixelPosLen));
+-        SkASSERT(y < (1u << kSubPixelPosLen));
++        SkASSERT(y < (1u << kSubPixelYPosLen));
+ 
+         return (x << kSubPixelX) | (y << kSubPixelY) | (glyphID << kGlyphID);
+     }
+@@ -175,7 +181,7 @@ private:
+         SubXY sub = cast<int>(subPos * magic) & SubXY{mask.x(), mask.y()};
+     #else
+         const float magicX = 1.f * (1u << (kSubPixelPosLen + kSubPixelX)),
+-                    magicY = 1.f * (1u << (kSubPixelPosLen + kSubPixelY));
++                    magicY = 1.f * (1u << (kSubPixelYPosLen + kSubPixelY));
+ 
+         float x = pt.x(),
+               y = pt.y();
+@@ -188,12 +194,12 @@ private:
+     #endif
+ 
+         SkASSERT(sub[0] / (1u << kSubPixelX) < (1u << kSubPixelPosLen));
+-        SkASSERT(sub[1] / (1u << kSubPixelY) < (1u << kSubPixelPosLen));
++        SkASSERT(sub[1] / (1u << kSubPixelY) < (1u << kSubPixelYPosLen));
+         return (glyphID << kGlyphID) | sub[0] | sub[1];
+     }
+ 
+     static constexpr uint32_t PackIDXY(SkGlyphID glyphID, SkFixed x, SkFixed y) {
+-        return PackIDSubXSubY(glyphID, FixedToSub(x), FixedToSub(y));
++        return PackIDSubXSubY(glyphID, FixedToSub(x), ((uint32_t)y >> kFixedPointSubPixelYPosBits) & kSubPixelYPosMask);
+     }
+ 
+     static constexpr uint32_t FixedToSub(SkFixed n) {
+@@ -201,12 +207,12 @@ private:
+     }
+ 
+     constexpr uint32_t subPixelField(uint32_t subPixelPosBit) const {
+-        return (fID >> subPixelPosBit) & kSubPixelPosMask;
++        return (fID >> subPixelPosBit) & (subPixelPosBit == kSubPixelY ? kSubPixelYPosMask : kSubPixelPosMask);
+     }
+ 
+     constexpr SkFixed subToFixed(uint32_t subPixelPosBit) const {
+         uint32_t subPixelPosition = this->subPixelField(subPixelPosBit);
+-        return subPixelPosition << kFixedPointSubPixelPosBits;
++        return subPixelPosition << (subPixelPosBit == kSubPixelY ? kFixedPointSubPixelYPosBits : kFixedPointSubPixelPosBits);
+     }
+ 
+     uint32_t fID;
+@@ -229,15 +235,16 @@ enum class SkAxisAlignment : uint32_t {
+ // where mask is either 0 or ~0, and rounding is either
+ // 1/2 for non-subpixel or 1/8 for subpixel.
+ struct SkGlyphPositionRoundingSpec {
+-    SkGlyphPositionRoundingSpec(bool isSubpixel, SkAxisAlignment axisAlignment);
++    // Dock: fine keeps all kSubPixelPosLen bits of a pen's fraction; otherwise Skia's quarter pixel.
++    SkGlyphPositionRoundingSpec(bool isSubpixel, SkAxisAlignment axisAlignment, bool fine = false);
+     const SkVector halfAxisSampleFreq;
+     const SkIPoint ignorePositionMask;
+     const SkIPoint ignorePositionFieldMask;
+ 
+ private:
+-    static SkVector HalfAxisSampleFreq(bool isSubpixel, SkAxisAlignment axisAlignment);
++    static SkVector HalfAxisSampleFreq(bool isSubpixel, SkAxisAlignment axisAlignment, bool fine);
+     static SkIPoint IgnorePositionMask(bool isSubpixel, SkAxisAlignment axisAlignment);
+-    static SkIPoint IgnorePositionFieldMask(bool isSubpixel, SkAxisAlignment axisAlignment);
++    static SkIPoint IgnorePositionFieldMask(bool isSubpixel, SkAxisAlignment axisAlignment, bool fine);
+ };
+ 
+ class SkGlyphRect;
+@@ -392,12 +399,13 @@ private:
+         fActions |= SkTo<uint64_t>(action) << actionType;
+     }
+ 
+-    static_assert(SkPackedGlyphID::kEndData == 20);
++    // Dock: the packed id is 27 bits now; the index keeps Skia's 20, and the struct its 64.
++    static_assert(SkPackedGlyphID::kEndData == 27);
+     static_assert(SkMask::kCountMaskFormats <= 8);
+     static_assert(SkTo<int>(skglyph::GlyphAction::kSize) <= 4);
+     struct {
+         uint64_t fPackedID : SkPackedGlyphID::kEndData;
+-        uint64_t fIndex    : SkPackedGlyphID::kEndData;
++        uint64_t fIndex    : 20;
+         uint64_t fIsEmpty  : 1;
+         uint64_t fFormat   : 3;
+         uint64_t fActions  : skglyph::ActionTypeSize::kTotalBits;
+diff --git a/skia-bindings/skia/src/core/SkScalerContext.cpp b/skia-bindings/skia/src/core/SkScalerContext.cpp
+index d653f8a8..006b1354 100644
+--- a/skia-bindings/skia/src/core/SkScalerContext.cpp
++++ b/skia-bindings/skia/src/core/SkScalerContext.cpp
+@@ -1193,6 +1193,9 @@ void SkScalerContext::MakeRecAndEffects(const SkFont& font, const SkPaint& paint
+     if (font.isBaselineSnap()) {
+         flags |= SkScalerContext::kBaselineSnap_Flag;
+     }
++    if (font.isFineSubpixel()) {
++        flags |= SkScalerContext::kFineSubpixel_Flag;
++    }
+     if (typeface->glyphMaskNeedsCurrentColor()) {
+         flags |= SkScalerContext::kNeedsForegroundColor_Flag;
+         rec->fForegroundColor = paint.getColor();
+diff --git a/skia-bindings/skia/src/core/SkScalerContext.h b/skia-bindings/skia/src/core/SkScalerContext.h
+index ab82799e..86d0fdbf 100644
+--- a/skia-bindings/skia/src/core/SkScalerContext.h
++++ b/skia-bindings/skia/src/core/SkScalerContext.h
+@@ -281,6 +281,7 @@ public:
+         kBaselineSnap_Flag        = 0x2000,
+ 
+         kNeedsForegroundColor_Flag = 0x4000,
++        kFineSubpixel_Flag        = 0x8000,  // Dock: masks on 1/64 px (SkFont::isFineSubpixel).
+     };
+ 
+     // computed values
+@@ -301,6 +302,10 @@ public:
+         return SkToBool(fRec.fFlags & kSubpixelPositioning_Flag);
+     }
+ 
++    bool isFineSubpixel() const {
++        return SkToBool(fRec.fFlags & kFineSubpixel_Flag);
++    }
++
+     bool isLinearMetrics() const {
+         return SkToBool(fRec.fFlags & kLinearMetrics_Flag);
+     }
+diff --git a/skia-bindings/skia/src/core/SkStrike.cpp b/skia-bindings/skia/src/core/SkStrike.cpp
+index aeedc62f..3f600fa6 100644
+--- a/skia-bindings/skia/src/core/SkStrike.cpp
++++ b/skia-bindings/skia/src/core/SkStrike.cpp
+@@ -49,7 +49,8 @@ SkStrike::SkStrike(SkStrikeCache* strikeCache,
+                    std::unique_ptr<SkStrikePinner> pinner)
+         : fFontMetrics{use_or_generate_metrics(metrics, scaler.get())}
+         , fRoundingSpec{scaler->isSubpixel(),
+-                        scaler->computeAxisAlignmentForHText()}
++                        scaler->computeAxisAlignmentForHText(),
++                        scaler->isFineSubpixel()}
+         , fStrikeSpec{strikeSpec}
+         , fStrikeCache{strikeCache}
+         , fScalerContext{std::move(scaler)}
+diff --git a/skia-bindings/skia/src/text/gpu/SkChromeRemoteGlyphCache.cpp b/skia-bindings/skia/src/text/gpu/SkChromeRemoteGlyphCache.cpp
+index b9995e5d..e0b748fd 100644
+--- a/skia-bindings/skia/src/text/gpu/SkChromeRemoteGlyphCache.cpp
++++ b/skia-bindings/skia/src/text/gpu/SkChromeRemoteGlyphCache.cpp
+@@ -159,7 +159,7 @@ RemoteStrike::RemoteStrike(
+         uint32_t discardableHandleId)
+         : fDescriptor{strikeSpec.descriptor()}
+         , fDiscardableHandleId(discardableHandleId)
+-        , fRoundingSpec{context->isSubpixel(), context->computeAxisAlignmentForHText()}
++        , fRoundingSpec{context->isSubpixel(), context->computeAxisAlignmentForHText(), context->isFineSubpixel()}
+         // N.B. context must come last because it is used above.
+         , fContext{std::move(context)}
+         , fStrikeSpecTypefaceId(strikeSpec.typeface().uniqueID()) {
